@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # ==============================================================================
-# HArmadillium HA Heartbeat Monitor (sanitized)
+# HArmadillium HA Heartbeat Monitor (sanitized + size-capped)
 # - Dynamic peer checks from --nodes
 # - ICMP + optional TCP + optional UDP
 # - Optional local PCS/Corosync snapshots
-# - JSONL output for dashboards
+# - Compact JSONL output (change-only by default) + automatic rotation
 # - Secure log permissions
 # ==============================================================================
 
@@ -33,15 +33,24 @@ RAW_OUT="/var/log/ha_heartbeat.raw.jsonl"
 VERBOSE=false
 SUMMARY_EVERY=10
 
+# Size-control defaults (keep raw JSONL under 500 MB)
+RAW_MODE="changes"          # changes | summary | all
+RAW_HEARTBEAT_EVERY=100     # emit periodic OK snapshot every N loops
+MAX_RAW_MB=500              # rotate raw JSONL at N MiB (0 disables)
+RAW_KEEP=1                  # keep N compressed rotated files (.1.gz)
+RAW_CHECK_EVERY=25          # stat() check cadence to reduce overhead
+
 # Optional external action (disabled by default)
 FAILOVER_CMD=""
 
 # Internal state
 LOOP_COUNT=0
+RAW_WRITE_COUNT=0
 declare -A FAIL_COUNT=()
 declare -A LAST_STATE=()
 declare -A LAST_REASON=()
 declare -A LAST_RTT_MS=()
+declare -A LAST_RAW_SIG=()
 
 PCS_OK=null
 PCS_SUMMARY=""
@@ -73,9 +82,13 @@ Checks:
   --check-pcs                   Include local pcs status snapshot
   --check-corosync              Include local corosync-cfgtool snapshot
 
-Output:
+Output & rotation:
   --log-file PATH               Human log (default: /var/log/ha_heartbeat.log)
   --raw-out PATH                JSONL output (default: /var/log/ha_heartbeat.raw.jsonl)
+  --raw-mode MODE               changes|summary|all (default: changes)
+  --raw-heartbeat-every N       Emit OK JSONL snapshot every N loops (default: 100)
+  --max-raw-mb N                Rotate raw JSONL at N MiB (default: 500, 0=disable)
+  --raw-keep N                  Rotated .gz files to retain (default: 1)
   --verbose                     Print successful peer checks too
   --summary-every N             Summary loop cadence (default: 10)
 
@@ -110,9 +123,44 @@ json_escape() {
   printf '%s' "$s"
 }
 
+rotate_raw_if_needed() {
+  [[ -f "$RAW_OUT" ]] || return 0
+  (( MAX_RAW_MB > 0 )) || return 0
+
+  local max_bytes size_bytes i
+  max_bytes=$(( MAX_RAW_MB * 1024 * 1024 ))
+  size_bytes=$(stat -c%s "$RAW_OUT" 2>/dev/null || echo 0)
+  (( size_bytes >= max_bytes )) || return 0
+
+  if (( RAW_KEEP <= 0 )); then
+    : > "$RAW_OUT"
+    return 0
+  fi
+
+  for (( i=RAW_KEEP; i>=1; i-- )); do
+    if [[ -f "${RAW_OUT}.${i}.gz" ]]; then
+      if (( i == RAW_KEEP )); then
+        rm -f "${RAW_OUT}.${i}.gz"
+      else
+        mv -f "${RAW_OUT}.${i}.gz" "${RAW_OUT}.$((i+1)).gz"
+      fi
+    fi
+  done
+
+  cp -p "$RAW_OUT" "${RAW_OUT}.1"
+  : > "$RAW_OUT"
+  if command_exists gzip; then
+    gzip -f "${RAW_OUT}.1" >/dev/null 2>&1 &
+  fi
+}
+
 emit_raw_line() {
   local json="$1"
-  echo "$json" >> "$RAW_OUT"
+  printf '%s\n' "$json" >> "$RAW_OUT"
+  RAW_WRITE_COUNT=$((RAW_WRITE_COUNT + 1))
+  if (( RAW_WRITE_COUNT % RAW_CHECK_EVERY == 0 )); then
+    rotate_raw_if_needed
+  fi
 }
 
 detect_self_ip() {
@@ -190,7 +238,7 @@ print_summary() {
 }
 
 main() {
-  for c in bash ping ip timeout awk grep sed tee; do
+  for c in bash ping ip timeout awk grep sed tee stat; do
     command_exists "$c" || die "Missing command: $c"
   done
 
@@ -212,6 +260,10 @@ main() {
 
       --log-file) LOG_FILE="$2"; shift 2 ;;
       --raw-out) RAW_OUT="$2"; shift 2 ;;
+      --raw-mode) RAW_MODE="$2"; shift 2 ;;
+      --raw-heartbeat-every) RAW_HEARTBEAT_EVERY="$2"; shift 2 ;;
+      --max-raw-mb) MAX_RAW_MB="$2"; shift 2 ;;
+      --raw-keep) RAW_KEEP="$2"; shift 2 ;;
       --verbose) VERBOSE=true; shift ;;
       --summary-every) SUMMARY_EVERY="$2"; shift 2 ;;
 
@@ -249,14 +301,15 @@ main() {
     LAST_STATE["$p"]="UNKNOWN"
     LAST_REASON["$p"]="init"
     LAST_RTT_MS["$p"]="null"
+    LAST_RAW_SIG["$p"]=""
   done
 
   IFS=',' read -r -a TCP_ARR <<< "$TCP_PORTS"
   IFS=',' read -r -a UDP_ARR <<< "$UDP_PORTS"
 
-  log "INFO" "Heartbeat started | self=$SELF_IP peers=${peers[*]} interval=${INTERVAL}s timeout=${TIMEOUT}s threshold=${FAIL_THRESHOLD} icmp=${CHECK_ICMP} tcp=${CHECK_TCP} udp=${CHECK_UDP} pcs=${CHECK_PCS} corosync=${CHECK_COROSYNC}"
+  log "INFO" "Heartbeat started | self=$SELF_IP peers=${peers[*]} interval=${INTERVAL}s timeout=${TIMEOUT}s threshold=${FAIL_THRESHOLD} raw_mode=${RAW_MODE} max_raw_mb=${MAX_RAW_MB} icmp=${CHECK_ICMP} tcp=${CHECK_TCP} udp=${CHECK_UDP} pcs=${CHECK_PCS} corosync=${CHECK_COROSYNC}"
 
-  emit_raw_line "{\"ts\":\"$(now_iso)\",\"event\":\"startup\",\"self_ip\":\"$SELF_IP\",\"peer_count\":${#peers[@]},\"interval\":$INTERVAL,\"timeout\":$TIMEOUT,\"fail_threshold\":$FAIL_THRESHOLD,\"icmp\":$CHECK_ICMP,\"tcp\":$CHECK_TCP,\"udp\":$CHECK_UDP,\"pcs\":$CHECK_PCS,\"corosync\":$CHECK_COROSYNC}"
+  emit_raw_line "{\"ts\":\"$(now_iso)\",\"event\":\"startup\",\"self_ip\":\"$SELF_IP\",\"peer_count\":${#peers[@]},\"interval\":$INTERVAL,\"timeout\":$TIMEOUT,\"fail_threshold\":$FAIL_THRESHOLD,\"raw_mode\":\"$RAW_MODE\",\"max_raw_mb\":$MAX_RAW_MB,\"icmp\":$CHECK_ICMP,\"tcp\":$CHECK_TCP,\"udp\":$CHECK_UDP,\"pcs\":$CHECK_PCS,\"corosync\":$CHECK_COROSYNC}"
 
   while true; do
     LOOP_COUNT=$((LOOP_COUNT+1))
@@ -329,15 +382,29 @@ main() {
         fi
       fi
 
-      emit_raw_line "$(cat <<JSON
-{"ts":"$ts","event":"node_check","self_ip":"$SELF_IP","node_ip":"$p","state":"${LAST_STATE[$p]}","reason":"$(json_escape "${LAST_REASON[$p]}")","fail_count":${FAIL_COUNT[$p]},"fail_threshold":$FAIL_THRESHOLD,"icmp_enabled":$CHECK_ICMP,"ping_ok":$ping_ok,"rtt_ms":${LAST_RTT_MS[$p]},"tcp_enabled":$CHECK_TCP,"tcp_ok":$tcp_ok,"tcp_detail":"$(json_escape "$tcp_detail")","udp_enabled":$CHECK_UDP,"udp_ok":$udp_ok,"udp_detail":"$(json_escape "$udp_detail")","pcs_ok":$PCS_OK,"pcs_summary":"$(json_escape "$PCS_SUMMARY")","corosync_ok":$COR_OK,"corosync_summary":"$(json_escape "$COR_SUMMARY")"}
-JSON
-)"
+      sig="${LAST_STATE[$p]}|${LAST_REASON[$p]}|${FAIL_COUNT[$p]}|${ping_ok}|${tcp_ok}|${udp_ok}|${PCS_OK}|${COR_OK}"
+      prev_sig="${LAST_RAW_SIG[$p]:-}"
+      LAST_RAW_SIG["$p"]="$sig"
+
+      should_emit_raw=false
+      case "$RAW_MODE" in
+        all)     should_emit_raw=true ;;
+        summary) (( RAW_HEARTBEAT_EVERY > 0 )) && (( LOOP_COUNT % RAW_HEARTBEAT_EVERY == 0 )) && should_emit_raw=true ;;
+        changes|*)
+          if [[ "$sig" != "$prev_sig" ]] || { (( RAW_HEARTBEAT_EVERY > 0 )) && (( LOOP_COUNT % RAW_HEARTBEAT_EVERY == 0 )); }; then
+            should_emit_raw=true
+          fi
+          ;;
+      esac
+
+      if [[ "$should_emit_raw" == true ]]; then
+        emit_raw_line "{\"ts\":\"$ts\",\"event\":\"node_check\",\"self_ip\":\"$SELF_IP\",\"node_ip\":\"$p\",\"state\":\"${LAST_STATE[$p]}\",\"reason\":\"$(json_escape "${LAST_REASON[$p]}")\",\"fail_count\":${FAIL_COUNT[$p]},\"fail_threshold\":$FAIL_THRESHOLD,\"ping_ok\":$ping_ok,\"rtt_ms\":${LAST_RTT_MS[$p]},\"tcp_ok\":$tcp_ok,\"udp_ok\":$udp_ok,\"pcs_ok\":$PCS_OK,\"corosync_ok\":$COR_OK}"
+      fi
     done
 
     if (( SUMMARY_EVERY > 0 )) && (( LOOP_COUNT % SUMMARY_EVERY == 0 )); then
       print_summary "${peers[@]}"
-      emit_raw_line "{\"ts\":\"$(now_iso)\",\"event\":\"summary\",\"self_ip\":\"$SELF_IP\",\"loop\":$LOOP_COUNT}"
+      emit_raw_line "{\"ts\":\"$(now_iso)\",\"event\":\"summary\",\"self_ip\":\"$SELF_IP\",\"loop\":$LOOP_COUNT,\"pcs_ok\":$PCS_OK,\"corosync_ok\":$COR_OK}"
     fi
 
     sleep "$INTERVAL"
@@ -345,3 +412,4 @@ JSON
 }
 
 main "$@"
+
