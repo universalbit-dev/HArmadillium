@@ -1,96 +1,83 @@
 ## 📢 Support the UniversalBit Project
 
-Help us grow and continue innovating!  
-- [Support the UniversalBit Project](https://github.com/universalbit-dev/universalbit-dev/tree/main/support)  
-- [Learn about Disambiguation](https://en.wikipedia.org/wiki/Wikipedia:Disambiguation)  
-- [Bash Reference Manual](https://www.gnu.org/software/bash/manual/)
+Help us grow and continue innovating!
+
+* [Support the UniversalBit Project](https://github.com/universalbit-dev/universalbit-dev/tree/main/support)
+* [Learn about Disambiguation](https://en.wikipedia.org/wiki/Wikipedia:Disambiguation)
+* [Bash Reference Manual](https://www.gnu.org/software/bash/manual/)
 
 ---
 
 #### Unlimited Digital Development Environment for High Availability Clusters
-<p align="center">
-  <img src="docs/assets/images/Bitto_Ascii.png" alt="Bitto mascotte" width="200" />
-</p>
+
+<p align="center"> <img src="docs/assets/images/Bitto_Ascii.png" alt="Bitto mascotte" width="200" /> </p>
 
 ---
 
 # High Availability Clusters with HArmadillium
 
-Welcome to **HArmadillium**, an open-source educational and production-ready framework for deploying, validating, and hardening Linux High Availability clusters with:
+Welcome to **HArmadillium**, an open-source educational and modular framework for preparing, deploying, validating, and hardening Linux High Availability clusters with:
 
-- **Pacemaker**
-- **Corosync**
-- **PCS**
-- **Dynamic NGINX/Apache template rendering**
-- **UFW + Fail2Ban security controls**
+* **Pacemaker**, **Corosync**, and **PCS**
+* **Dynamic template-based web/proxy configs** (`nginx`, `apache2`, `haproxy`)
+* **OpenSSL SAN certificates** (`ssl/distinguished.cnf` + `ssl/generate_cert.sh`)
+* **UFW + Fail2Ban baseline security controls**
 
 ---
 
-## 🗺️ HArmadillium Learning Roadmap
+## 🗺️ HArmadillium Learning & Rollout Roadmap
 
 ```text
   [ Node ]
-         │
-         ├──► 1: Propedeutic Sandbox (ha_cluster_setup.sh)
-         │    └─ Learn networking, SSL, proxy, and baseline security locally.
-         │
-         ├──► 2: Automated Production Grid (utility/)
-         │    └─ Bootstrap roles, membership, and authentication flows.
-         │
-         └──► 3: Dynamic Service Layer (templated nginx/apache)
-              └─ Render final runtime configs from templates per node context.
+     │
+     ├──► 1: Single-Node Sandbox (ha_cluster_setup.sh)
+     │       └─ Prepare packages, baseline firewall, local SSL, and services safely (supports DRY_RUN=yes).
+     │
+     ├──► 2: Cluster Core (ssh/, corosync/, pcs/)
+     │       └─ Passwordless SSH, Corosync membership/authkey, quorum, fencing, and VIP/resources.
+     │
+     └──► 3: TLS & Service Layer (ssl/, nginx/, apache/, haproxy/)
+             └─ Generate SAN certs and render per-node runtime configs from templates.
 ```
 
 ---
 
-## 🎯 Stage 1 — Propedeutic Sandbox (`ha_cluster_setup.sh`)
+## 🎯 Stage 1 — Single-Node Bootstrap (`ha_cluster_setup.sh`)
 
-Designed for first-time cluster learning before multi-node rollout.
+`ha_cluster_setup.sh` is a **node-level bootstrap tool**, not a full cluster orchestrator. It installs packages and prepares baseline services without mutating existing system state aggressively:
 
-- Local environment preparation
-- Network and service baseline validation
-- Security and proxy fundamentals
+* Does **not** run `apt-get upgrade` unless `RUN_APT_UPGRADE=yes`
+* Does **not** apply netplan unless `APPLY_NETWORK=yes`
+* Does **not** reset UFW unless `RESET_FIREWALL=yes`
+* Supports `DRY_RUN=yes` to preview changes safely
+* Backs up modified configuration files with timestamps
 
----
+Preview what it will do on a node:
 
-## 🚀 Stage 2 — Utility Automation Suite (`utility/`)
+```bash
+chmod +x ha_cluster_setup.sh
+bash -n ha_cluster_setup.sh
+DRY_RUN=yes ./ha_cluster_setup.sh
+```
 
-Main scripts:
-
-- `dynamic_installer.sh`
-- `ha_rules.sh`
-- `make_certs.sh`
-- `ha_heartbeat.sh`
-
-### Stage 2 responsibilities
-
-- Install required cluster packages
-- Initialize a genesis node or join peer nodes
-- Configure local and remote cluster authentication
-- Apply optional firewall and heartbeat integrations
-- Launch Stage 3 dynamic web stack setup
+> **Pacemaker note:** If Pacemaker will own `nginx`, `apache2`, or `haproxy`, disable their `systemd` autostart (`sudo systemctl disable nginx apache2 haproxy`) so boot sequences do not race with the cluster manager.
 
 ---
 
-## 🌐 Stage 3 — Dynamic Template-Based Web Configuration
+## 🚀 Stage 2 — Modular Cluster Setup
 
-Stage 3 is **template-driven** and integrated into `utility/dynamic_installer.sh`.
+Use the dedicated directories for multi-node configuration instead of hardcoded lab IPs or hostnames:
 
-When prompted by the installer:
-
-- Select web stack (`NGINX` or `Apache`)
-- Provide runtime values (node name, node IP, upstream data)
-- The installer renders final configs from templates:
-  - `nginx/default.template`
-  - `apache/000-default.conf.template`
-- Syntax checks are executed before service restart
-- Default TLS paths are used automatically; self-signed certs are generated if missing
-
-This avoids manual per-node static file duplication and improves consistency.
+* **`ssh/`** — Key-based Ed25519 SSH setup and peer connectivity checks (`ssh/readme.md`)
+* **`ssl/`** — Self-signed RSA-2048 certificates with `SAN` support using `DYNAMIC_CN` and `SAN_ENTRIES` (`ssl/readme.md`)
+* **`corosync/`** — Cluster membership and `authkey` deployment templates
+* **`pcs/`** — Pacemaker resource, VIP, colocation, and ordering setup
 
 ---
 
-## 🛠️ Quick Start
+## 🌐 Stage 3 — Utility Automation (`utility/`)
+
+If using the automated multi-node installer suite:
 
 ```bash
 git clone https://github.com/universalbit-dev/HArmadillium.git
@@ -99,8 +86,8 @@ chmod +x *.sh
 sudo ./dynamic_installer.sh
 ```
 
-- Choose `yes` only on the designated genesis node
-- Choose `no` on peer nodes and provide the genesis node address when prompted
+* Choose `yes` only on the designated genesis node.
+* Choose `no` on peer nodes and provide the genesis node address when prompted.
 
 Optional utilities:
 
@@ -112,23 +99,10 @@ sudo ./ha_heartbeat.sh --nodes "<NODE_IP_1>,<NODE_IP_2>,<NODE_IP_3>"
 
 ---
 
-## 💓 Heartbeat Monitoring (`ha_heartbeat.sh`)
-
-`ha_heartbeat.sh` supports:
-
-- ICMP checks (default)
-- Optional TCP/UDP checks
-- Optional PCS/Corosync local snapshots
-- JSONL output for telemetry ingestion
-- Threshold-based eventing and optional failover hooks
-
-Use conservative probe settings in production networks to reduce false positives.
-
----
-
 ## ✅ Validation Checklist
 
 ```bash
+sudo corosync-quorumtool -s
 sudo pcs status
 sudo pcs status nodes
 sudo systemctl status pcsd --no-pager
@@ -142,35 +116,36 @@ sudo ufw status numbered
 
 ## 🔐 Security Guidance
 
-- Use strong cluster credentials.
-- Restrict private key permissions:
-  ```bash
-  chmod 600 utility/certs/*.key
-  ```
-- Treat logs and topology metadata as sensitive.
-- Avoid publishing real internal hostnames, IP ranges, or credential patterns in public docs/screenshots.
+* Use strong cluster credentials and restrict private key permissions (`chmod 600` on `*.key` / `id_ed25519`, `chmod 400` on `/etc/corosync/authkey`).
+* Avoid `ssl verify none` outside isolated labs; sign node certificates with a local CA for backend verification.
+* Never commit real internal hostnames, private IP ranges, or keys to public documentation or Git.
 
 ---
 
 ## 📚 Technical Documentation & External Resources
 
-### Core operations
-- [HArmadillium Core Architecture Wiki](HArmadillium.md)
-- [Nginx Configuration Guide](HArmadillium.md#nginx-configuration)
-- [Apache Webserver Guide](HArmadillium.md#webserver)
+### Repository guides & modules
+
+* [HArmadillium Core Architecture Guide](HArmadillium.md)
+* [Cluster Resources & VIP Setup](HArmadillium.md#creating-resources--high-availability-ip)
+* [Web Server & SSL Setup (Nginx)](HArmadillium.md#web-server--ssl-setup-nginx)
+* [Single VIP vs. Upstream Load Balancing](vip.md)
+* [SSH Setup & Key Distribution](ssh/readme.md)
+* [SSL Certificate Generation (`distinguished.cnf` & `generate_cert.sh`)](ssl/readme.md)
 
 ### HA and security references
-- [Pacemaker & Corosync ClusterLabs](https://clusterlabs.org)
-- [UFW Reference](https://manpages.ubuntu.com/manpages/bionic/en/man8/ufw.8.html)
-- [Fail2Ban Project](https://github.com/fail2ban/fail2ban)
-- [OpenSSL SAN Notes](HArmadillium.md#self-signed-certificate-https-with-openssl)
+
+* [Pacemaker & Corosync — ClusterLabs](https://clusterlabs.org)
+* [UFW Reference](https://manpages.ubuntu.com/manpages/bionic/en/man8/ufw.8.html)
+* [Fail2Ban Project](https://github.com/fail2ban/fail2ban)
 
 ### Optional advanced inspection
-- [SELKS / Clear NDR Community](https://www.stamus-networks.com/selks-archive)
+
+* [SELKS / Clear NDR Community](https://www.stamus-networks.com/selks-archive)
 
 ---
 
 ## 📄 License
 
-This project is licensed under the **MIT License**.  
+This project is licensed under the **MIT License**.\
 See the [LICENSE](LICENSE) file for details.
