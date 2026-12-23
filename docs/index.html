@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HArmadillium — Demo Cluster Manifest</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; color: #1f2328; background: #fff; }
+    .header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+    .header h1 { margin: 0; font-size: 1.4rem; }
+    .header small { color: #57606a; }
+    .btn { padding: 0.45rem 0.85rem; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; cursor: pointer; font-size: 0.9rem; }
+    .btn:hover { background: #eaeef2; }
+    pre { background: #0d1117; color: #e6edf3; padding: 1rem; border-radius: 8px; overflow-x: auto; line-height: 1.45; font-size: 0.88rem; }
+    .error { color: #cf222e; font-size: 0.9rem; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>HArmadillium Demo Topology</h1>
+      <small>Loaded directly from <code>./cluster.yml</code> (static GitHub Pages, no Jekyll)</small>
+    </div>
+    <div>
+      <button type="button" class="btn" id="copy-btn">Copy YAML</button>
+    </div>
+  </div>
+
+  <pre><code id="yaml-out">Loading cluster.yml...</code></pre>
+  <div id="status" class="error" hidden></div>
+
+  <script>
+    const out = document.getElementById("yaml-out");
+    const status = document.getElementById("status");
+    const copyBtn = document.getElementById("copy-btn");
+
+    fetch("./cluster.yml")
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status} while loading cluster.yml`);
+        return res.text();
+      })
+      .then((text) => {
+        out.textContent = text;
+      })
+      .catch((err) => {
+        out.textContent = "";
+        status.hidden = false;
+        status.textContent = `Could not load ./cluster.yml: ${err.message}`;
+      });
+
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(out.textContent);
+        copyBtn.textContent = "Copied";
+        setTimeout(() => (copyBtn.textContent = "Copy YAML"), 1500);
+      } catch {
+        copyBtn.textContent = "Copy failed";
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,75 @@
+# HArmadillium Demo Cluster Manifest (GitHub Pages / Reference Topology)
+# Purpose: Declarative, non-sensitive example schema for documentation and demos.
+# Do NOT store secrets, authkeys, private keys, or real production IPs here.
+
+cluster:
+  name: harmadillium-demo
+  environment: demo
+  transport: udpu
+  quorum:
+    provider: corosync_votequorum
+    two_node: true # Set to false for 3+ node clusters
+    no_quorum_policy: stop # Lab/demo only: may use 'ignore' if explicitly testing
+    stonith_enabled: true # Set to false only in isolated sandboxes without fencing
+
+vip:
+  name: virtual_ip
+  resource_agent: ocf:heartbeat:IPaddr2
+  address: "<VIRTUAL_IP>"
+  cidr_netmask: 32
+  monitor_interval: 30s
+
+tls:
+  config_template: ssl/distinguished.cnf
+  helper_script: ssl/generate_cert.sh
+  key_type: rsa-2048
+  days: 365
+  dynamic_cn: "<CLUSTER_FQDN>"
+  san_entries:
+    - "DNS:<CLUSTER_FQDN>"
+    - "DNS:localhost"
+    - "IP:<VIRTUAL_IP>"
+    - "IP:127.0.0.1"
+
+services:
+  ownership: pacemaker # pacemaker | systemd
+  systemd_autostart: false # Keep disabled when Pacemaker owns the service
+  web:
+    - name: webserver
+      type: nginx
+      resource_agent: ocf:heartbeat:nginx
+      configfile: /etc/nginx/nginx.conf
+      ports: [80, 443]
+      monitor_interval: 5s
+      monitor_timeout: 5s
+
+constraints:
+  colocation:
+    - resource: webserver
+      with: virtual_ip
+      score: INFINITY
+  order:
+    - first: virtual_ip
+      then: webserver
+
+firewall:
+  tool: ufw
+  allow_tcp:
+    - 22    # SSH
+    - 80    # HTTP
+    - 443   # HTTPS
+    - 2224  # pcsd
+    - 3121  # pacemaker_remote (optional)
+  allow_udp:
+    - 5404  # Corosync (optional)
+    - 5405  # Corosync
+
+nodes:
+  - name: "<NODE_1>"
+    nodeid: 1
+    ring0_addr: "<NODE_1_IP>"
+    role: primary
+  - name: "<NODE_2>"
+    nodeid: 2
+    ring0_addr: "<NODE_2_IP>"
+    role: standby
