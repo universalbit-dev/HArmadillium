@@ -6,6 +6,8 @@ global
     group haproxy
     maxconn 5000
     stats socket /run/haproxy/admin.sock mode 660 level admin expose-fd listeners
+    ssl-default-bind-options ssl-min-ver TLSv1.2 no-tls-tickets
+    ssl-default-server-options ssl-min-ver TLSv1.2 no-tls-tickets
 
 defaults
     log global
@@ -13,29 +15,28 @@ defaults
     option httplog
     option dontlognull
     option forwardfor
+    option http-server-close
     timeout connect 5s
     timeout client  30s
     timeout server  30s
+    timeout tunnel  1h
     retries 3
 
 frontend fe_http
-    bind *:80
+    bind *:{{HTTP_PORT}}
     redirect scheme https code 301 if !{ ssl_fc }
 
 frontend fe_https
-    bind *:443 ssl crt /etc/haproxy/certs/host.pem
+    bind *:{{HTTPS_PORT}} ssl crt {{SSL_PEM}}
     http-request set-header X-Forwarded-Proto https
+    http-request set-header X-Forwarded-Port {{HTTPS_PORT}}
     default_backend be_nginx_https
 
 backend be_nginx_https
     balance roundrobin
-    option httpchk GET /
-    http-check expect status 200
+    option httpchk
+    http-check send meth GET uri {{HEALTH_CHECK_URI}} ver HTTP/1.1 hdr Host {{CLUSTER_HOST}}
+    http-check expect status 200-399
 
-    # Single-node bootstrap target:
-    server node1 127.0.0.1:443 ssl verify none check
+{{BACKENDS}}
 
-    # HA multi-node example (uncomment and adapt):
-    # server node1 192.168.1.101:443 ssl verify none check
-    # server node2 192.168.1.102:443 ssl verify none check
-    # server node3 192.168.1.103:443 ssl verify none check
