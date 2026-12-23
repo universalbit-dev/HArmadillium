@@ -1,21 +1,4 @@
 #!/bin/bash
-#
-# HArmadillium Cryptographic Certificate Engine
-# Copyright (C) 2026 universalbit-dev
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-#
 set -e
 
 echo "=========================================================="
@@ -52,8 +35,8 @@ x509_extensions = v3_req
 prompt = no
 
 [req_distinguished_name]
-C = XZ
-O = HArmadillium Open Source Node
+C = IT
+O = UniversalBit Development Team
 CN = $DETECTED_IP
 
 [v3_req]
@@ -75,13 +58,9 @@ openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
     -out "$TARGET_CERT_DIR/cluster.crt" \
     -config "$CONFIG_PATH"
 
-# Enforce strict private key file security permissions
-chmod 600 "$TARGET_CERT_DIR/cluster.key"
-
 # 5. Backup assignments matching classic root script filenames
 cp "$TARGET_CERT_DIR/cluster.key" "$TARGET_CERT_DIR/host.key"
 cp "$TARGET_CERT_DIR/cluster.crt" "$TARGET_CERT_DIR/host.cert"
-chmod 600 "$TARGET_CERT_DIR/host.key"
 
 # Clean up temporary configuration file
 rm -f "$CONFIG_PATH"

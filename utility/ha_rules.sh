@@ -6,7 +6,11 @@ echo " HArmadillium Dynamic HA Firewall Component               "
 echo "=========================================================="
 
 # Usage:
+<<<<<<< HEAD
 #   ./ha_rules.sh --nodes <thinclient-IP-01>,<thinclient-IP-02>,<thinclient-IP-N>
+=======
+#   ./ha_rules.sh --nodes 10.0.2.161,10.0.2.162,10.0.2.163[,10.0.2.164]
+>>>>>>> 881d173 (Consolidate nginx template, update docs, and harden HA utilities)
 # Optional:
 #   --ssh-port 22
 #   --no-reset
