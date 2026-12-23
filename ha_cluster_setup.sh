@@ -11,7 +11,7 @@
 #   - Writes a netplan static-IP config (optionally applies it)
 #   - Configures baseline firewall rules
 #   - Generates self-signed SSL certificates for Nginx and Apache2
-#   - Configures simple Nginx and Apache HTTPS listeners
+#   - Configures baseline Nginx and Apache HTTPS listeners
 #   - Enables core supporting services
 #
 # What this script DOES NOT do:
@@ -25,26 +25,30 @@
 #   - Does NOT run apt upgrade unless RUN_APT_UPGRADE=yes
 #   - Does NOT apply netplan unless APPLY_NETWORK=yes
 #   - Does NOT reset UFW unless RESET_FIREWALL=yes
+#   - Does NOT mutate the system if DRY_RUN=yes
 #
 # Optional environment variables:
-#   STATIC_IP=192.168.1.100
+#   STATIC_IP=<node-ip>
 #   SUBNET_MASK=255.255.255.0
-#   GATEWAY=192.168.1.1
+#   GATEWAY=<gateway-ip>
 #   DNS_SERVERS=1.1.1.1,8.8.8.8
-#   APPLY_NETWORK=yes
-#   RESET_FIREWALL=yes
-#   RUN_APT_UPGRADE=yes
+#   APPLY_NETWORK=no
+#   RESET_FIREWALL=no
+#   RUN_APT_UPGRADE=no
+#   DRY_RUN=no
 #   SKIP_APACHE=no
 #   SKIP_NGINX=no
 #   SKIP_HAPROXY=no
 #   SKIP_FAIL2BAN=no
+#   DISABLE_WEB_AUTOSART_FOR_PACEMAKER=no
 #
 # Example:
-#   sudo STATIC_IP=192.168.1.100 \
+#   sudo STATIC_IP=<node-ip> \
 #        SUBNET_MASK=255.255.255.0 \
-#        GATEWAY=192.168.1.1 \
+#        GATEWAY=<gateway-ip> \
 #        DNS_SERVERS=1.1.1.1,8.8.8.8 \
 #        APPLY_NETWORK=no \
+#        DRY_RUN=yes \
 #        ./ha_cluster_setup.sh
 #
 # License: MIT
@@ -63,15 +67,19 @@ SSL_CONFIG_PATH="$SCRIPT_DIR/ssl/distinguished.cnf"
 RUN_APT_UPGRADE="${RUN_APT_UPGRADE:-no}"
 APPLY_NETWORK="${APPLY_NETWORK:-no}"
 RESET_FIREWALL="${RESET_FIREWALL:-no}"
+DRY_RUN="${DRY_RUN:-no}"
 SKIP_APACHE="${SKIP_APACHE:-no}"
 SKIP_NGINX="${SKIP_NGINX:-no}"
 SKIP_HAPROXY="${SKIP_HAPROXY:-no}"
 SKIP_FAIL2BAN="${SKIP_FAIL2BAN:-no}"
+DISABLE_WEB_AUTOSART_FOR_PACEMAKER="${DISABLE_WEB_AUTOSART_FOR_PACEMAKER:-no}"
 
 STATIC_IP="${STATIC_IP:-}"
 SUBNET_MASK="${SUBNET_MASK:-}"
 GATEWAY="${GATEWAY:-}"
 DNS_SERVERS="${DNS_SERVERS:-}"
+NETIF=""
+CIDR=""
 
 CHANGES=()
 WARNINGS=()
@@ -88,35 +96,47 @@ command_exists() {
     command -v "$1" >/dev/null 2>&1
 }
 
+is_yes() {
+    [[ "${1,,}" == "yes" || "${1,,}" == "true" || "${1}" == "1" ]]
+}
+
+run_cmd() {
+    if is_yes "$DRY_RUN"; then
+        echo "[DRY-RUN] $*"
+    else
+        "$@"
+    fi
+}
+
 backup_file_if_exists() {
     local file="$1"
     if [[ -f "$file" ]]; then
         local backup="${file}.bak.${TIMESTAMP}"
-        cp -a "$file" "$backup"
+        run_cmd cp -a "$file" "$backup"
         log "Backed up $file -> $backup"
         record_change "Backup created: $backup"
     fi
 }
 
 require_root() {
-    [[ "${EUID}" -eq 0 ]] || error "Please run this script as root."
+    if is_yes "$DRY_RUN"; then
+        return 0
+    fi
+    [[ "${EUID}" -eq 0 ]] || error "Please run this script as root (or set DRY_RUN=yes)."
 }
 
 require_commands() {
-    local required=(ip awk sed grep openssl systemctl apt)
+    local required=(ip awk sed grep openssl systemctl apt-get)
     for cmd in "${required[@]}"; do
         command_exists "$cmd" || error "Required command not found: $cmd"
     done
-}
-
-is_yes() {
-    [[ "${1,,}" == "yes" || "${1,,}" == "true" || "${1}" == "1" ]]
 }
 
 valid_ipv4() {
     local ip="$1"
     [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
 
+    local o1 o2 o3 o4 octet
     IFS='.' read -r o1 o2 o3 o4 <<< "$ip"
     for octet in "$o1" "$o2" "$o3" "$o4"; do
         [[ "$octet" -ge 0 && "$octet" -le 255 ]] || return 1
@@ -126,7 +146,7 @@ valid_ipv4() {
 
 validate_dns_servers() {
     local dns="$1"
-    local item
+    local item dns_items=()
     IFS=',' read -ra dns_items <<< "$dns"
     [[ "${#dns_items[@]}" -gt 0 ]] || return 1
     for item in "${dns_items[@]}"; do
@@ -138,10 +158,10 @@ validate_dns_servers() {
 
 netmask_to_cidr() {
     local mask="$1"
-    local IFS=.
-    local -a octets=($mask)
-    local cidr=0
+    local -a octets=()
+    local cidr=0 octet
 
+    IFS='.' read -ra octets <<< "$mask"
     [[ "${#octets[@]}" -eq 4 ]] || return 1
 
     for octet in "${octets[@]}"; do
@@ -254,15 +274,15 @@ auto_detect_missing_network_values() {
 
 install_packages() {
     log "Updating package indexes..."
-    apt update
-    record_change "Ran apt update"
+    run_cmd apt-get update
+    record_change "Ran apt-get update"
 
     if is_yes "$RUN_APT_UPGRADE"; then
         log "Running full package upgrade because RUN_APT_UPGRADE=yes..."
-        DEBIAN_FRONTEND=noninteractive apt upgrade -y
-        record_change "Ran apt upgrade -y"
+        run_cmd env DEBIAN_FRONTEND=noninteractive apt-get upgrade -y
+        record_change "Ran apt-get upgrade -y"
     else
-        warn "Skipping apt upgrade. Set RUN_APT_UPGRADE=yes to enable."
+        warn "Skipping apt-get upgrade. Set RUN_APT_UPGRADE=yes to enable."
     fi
 
     local packages=(
@@ -278,7 +298,7 @@ install_packages() {
     )
 
     log "Installing required packages..."
-    DEBIAN_FRONTEND=noninteractive apt install -y "${packages[@]}"
+    run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
     record_change "Installed packages: ${packages[*]}"
 }
 
@@ -294,9 +314,18 @@ write_netplan_config() {
 
     backup_file_if_exists "$NETPLAN_FILE"
 
-    local dns_list="${DNS_SERVERS//,/\, }"
+    local dns_items=() dns_yaml="" item
+    IFS=',' read -ra dns_items <<< "$DNS_SERVERS"
+    for item in "${dns_items[@]}"; do
+        item="$(echo "$item" | xargs)"
+        [[ -n "$dns_yaml" ]] && dns_yaml+=", "
+        dns_yaml+="\"$item\""
+    done
 
-    cat > "$NETPLAN_FILE" <<EOF
+    if is_yes "$DRY_RUN"; then
+        echo "[DRY-RUN] Write $NETPLAN_FILE ($NETIF -> $STATIC_IP/$CIDR, gw $GATEWAY, dns [$dns_yaml])"
+    else
+        cat > "$NETPLAN_FILE" <<EOF
 network:
   version: 2
   ethernets:
@@ -308,13 +337,13 @@ network:
         - to: default
           via: $GATEWAY
       nameservers:
-        addresses: [$dns_list]
+        addresses: [$dns_yaml]
 EOF
-
-    chmod 600 "$NETPLAN_FILE"
+        chmod 600 "$NETPLAN_FILE"
+    fi
     record_change "Wrote netplan config: $NETPLAN_FILE"
 
-    if netplan generate; then
+    if run_cmd netplan generate; then
         log "netplan generate succeeded."
     else
         error "netplan generate failed. Review $NETPLAN_FILE before continuing."
@@ -322,11 +351,8 @@ EOF
 
     if is_yes "$APPLY_NETWORK"; then
         log "Applying network changes because APPLY_NETWORK=yes..."
-        if netplan apply; then
-            record_change "Applied network config with netplan apply"
-        else
-            error "netplan apply failed."
-        fi
+        run_cmd netplan apply
+        record_change "Applied network config with netplan apply"
     else
         warn "Network config was written but not applied. Set APPLY_NETWORK=yes to apply it."
     fi
@@ -337,7 +363,7 @@ configure_ufw() {
 
     if is_yes "$RESET_FIREWALL"; then
         log "Resetting firewall because RESET_FIREWALL=yes..."
-        ufw --force reset
+        run_cmd ufw --force reset
         record_change "Reset UFW rules"
     else
         warn "Preserving existing UFW rules. Set RESET_FIREWALL=yes to reset firewall."
@@ -355,40 +381,51 @@ configure_ufw() {
         "5405/udp"
     )
 
+    local rule
     for rule in "${rules[@]}"; do
-        ufw allow "$rule" >/dev/null || true
+        run_cmd ufw allow "$rule" >/dev/null || true
     done
 
-    ufw --force enable
+    run_cmd ufw --force enable
     record_change "Enabled UFW and ensured baseline rules"
 }
 
 ensure_ssl_config() {
-    mkdir -p "$(dirname "$SSL_CONFIG_PATH")"
+    run_cmd mkdir -p "$(dirname "$SSL_CONFIG_PATH")"
 
     if [[ ! -f "$SSL_CONFIG_PATH" ]]; then
-        warn "SSL config not found. Creating fallback OpenSSL config with SAN support."
-        cat > "$SSL_CONFIG_PATH" <<EOF
-[req]
-default_bits = 2048
-prompt = no
-default_md = sha256
-x509_extensions = v3_req
-distinguished_name = req_distinguished_name
+        warn "SSL config not found. Creating fallback distinguished.cnf compatible with ENV::DYNAMIC_CN and ENV::SAN_ENTRIES."
+        if is_yes "$DRY_RUN"; then
+            echo "[DRY-RUN] Create fallback $SSL_CONFIG_PATH"
+        else
+            cat > "$SSL_CONFIG_PATH" <<'EOF'
+DN                 = ca_dn
+DISTINGUISHED_NAME = ${ENV::DN}
 
-[req_distinguished_name]
-C = XZ
-O = HArmadillium Educational Sandbox Node
-CN = $STATIC_IP
+[ req ]
+default_bits       = 2048
+default_md         = sha256
+encrypt_key        = no
+prompt             = no
+string_mask        = utf8only
+distinguished_name = ${DISTINGUISHED_NAME}
+req_extensions     = v3_req
 
-[v3_req]
-subjectAltName = @alt_names
+[ ca_dn ]
+C                  = IT
+ST                 = Rome
+L                  = Rome
+O                  = UniversalBit
+OU                 = universalbit
+CN                 = ${ENV::DYNAMIC_CN}
 
-[alt_names]
-IP.1 = $STATIC_IP
-DNS.1 = $(hostname -f 2>/dev/null || hostname)
-DNS.2 = $(hostname)
+[ v3_req ]
+basicConstraints   = CA:FALSE
+keyUsage           = critical, digitalSignature, keyEncipherment
+extendedKeyUsage   = serverAuth
+subjectAltName     = ${ENV::SAN_ENTRIES}
 EOF
+        fi
         record_change "Created fallback SSL config: $SSL_CONFIG_PATH"
     fi
 }
@@ -396,20 +433,28 @@ EOF
 generate_ssl_certificates() {
     ensure_ssl_config
 
-    mkdir -p "$NGINX_SSL_DIR" "$APACHE_SSL_DIR"
+    local fqdn cn san_entries
+    fqdn="$(hostname -f 2>/dev/null || hostname)"
+    cn="$fqdn"
+    san_entries="DNS:${fqdn},DNS:localhost,IP:127.0.0.1,IP:${STATIC_IP}"
 
-    openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+    run_cmd mkdir -p "$NGINX_SSL_DIR" "$APACHE_SSL_DIR"
+
+    run_cmd env DN="ca_dn" DYNAMIC_CN="$cn" SAN_ENTRIES="$san_entries" \
+        openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
         -keyout "$NGINX_SSL_DIR/host.key" \
         -out "$NGINX_SSL_DIR/host.cert" \
-        -config "$SSL_CONFIG_PATH"
+        -config "$SSL_CONFIG_PATH" -extensions v3_req
 
-    openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+    run_cmd env DN="ca_dn" DYNAMIC_CN="$cn" SAN_ENTRIES="$san_entries" \
+        openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
         -keyout "$APACHE_SSL_DIR/host.key" \
         -out "$APACHE_SSL_DIR/host.cert" \
-        -config "$SSL_CONFIG_PATH"
+        -config "$SSL_CONFIG_PATH" -extensions v3_req
 
-    chmod 600 "$NGINX_SSL_DIR/host.key" "$APACHE_SSL_DIR/host.key"
-    record_change "Generated self-signed SSL certificates for Nginx and Apache"
+    run_cmd chmod 600 "$NGINX_SSL_DIR/host.key" "$APACHE_SSL_DIR/host.key"
+    run_cmd chmod 644 "$NGINX_SSL_DIR/host.cert" "$APACHE_SSL_DIR/host.cert"
+    record_change "Generated self-signed SSL certificates with SANs for Nginx and Apache"
 }
 
 configure_nginx() {
@@ -420,8 +465,11 @@ configure_nginx() {
 
     backup_file_if_exists "/etc/nginx/sites-enabled/default"
 
-    rm -f /etc/nginx/sites-enabled/default
-    cat > /etc/nginx/sites-enabled/default <<EOF
+    if is_yes "$DRY_RUN"; then
+        echo "[DRY-RUN] Write /etc/nginx/sites-enabled/default for $STATIC_IP"
+    else
+        rm -f /etc/nginx/sites-enabled/default
+        cat > /etc/nginx/sites-enabled/default <<EOF
 server {
     listen 80;
     server_name $STATIC_IP;
@@ -442,10 +490,16 @@ server {
     }
 }
 EOF
+    fi
 
-    systemctl enable nginx
-    systemctl restart nginx
-    record_change "Configured and restarted Nginx"
+    if is_yes "$DISABLE_WEB_AUTOSART_FOR_PACEMAKER"; then
+        run_cmd systemctl disable nginx
+        record_change "Disabled Nginx systemd autostart for Pacemaker ownership"
+    else
+        run_cmd systemctl enable nginx
+        run_cmd systemctl restart nginx
+        record_change "Configured and restarted Nginx"
+    fi
 }
 
 configure_apache() {
@@ -457,14 +511,17 @@ configure_apache() {
     backup_file_if_exists "/etc/apache2/ports.conf"
     backup_file_if_exists "/etc/apache2/sites-enabled/000-default.conf"
 
-    a2enmod ssl >/dev/null 2>&1 || true
+    run_cmd a2enmod ssl >/dev/null 2>&1 || true
 
-    cat > /etc/apache2/ports.conf <<EOF
+    if is_yes "$DRY_RUN"; then
+        echo "[DRY-RUN] Write /etc/apache2/ports.conf and /etc/apache2/sites-enabled/000-default.conf for $STATIC_IP"
+    else
+        cat > /etc/apache2/ports.conf <<EOF
 Listen 8080
 Listen 4433
 EOF
 
-    cat > /etc/apache2/sites-enabled/000-default.conf <<EOF
+        cat > /etc/apache2/sites-enabled/000-default.conf <<EOF
 <VirtualHost *:8080>
     Redirect permanent / https://$STATIC_IP:4433/
 </VirtualHost>
@@ -479,10 +536,16 @@ EOF
     CustomLog \${APACHE_LOG_DIR}/access.log combined
 </VirtualHost>
 EOF
+    fi
 
-    systemctl enable apache2
-    systemctl restart apache2
-    record_change "Configured and restarted Apache2"
+    if is_yes "$DISABLE_WEB_AUTOSART_FOR_PACEMAKER"; then
+        run_cmd systemctl disable apache2
+        record_change "Disabled Apache2 systemd autostart for Pacemaker ownership"
+    else
+        run_cmd systemctl enable apache2
+        run_cmd systemctl restart apache2
+        record_change "Configured and restarted Apache2"
+    fi
 }
 
 configure_haproxy() {
@@ -491,9 +554,14 @@ configure_haproxy() {
         return 0
     fi
 
-    systemctl enable haproxy
-    systemctl restart haproxy || systemctl start haproxy
-    record_change "Enabled HAProxy"
+    if is_yes "$DISABLE_WEB_AUTOSART_FOR_PACEMAKER"; then
+        run_cmd systemctl disable haproxy
+        record_change "Disabled HAProxy systemd autostart for Pacemaker ownership"
+    else
+        run_cmd systemctl enable haproxy
+        run_cmd systemctl restart haproxy || run_cmd systemctl start haproxy
+        record_change "Enabled HAProxy"
+    fi
 }
 
 configure_fail2ban() {
@@ -506,18 +574,18 @@ configure_fail2ban() {
 
     if [[ -f "$fail2ban_main_config" ]] && grep -q "^#allowipv6 = auto" "$fail2ban_main_config"; then
         backup_file_if_exists "$fail2ban_main_config"
-        sed -i 's/^#allowipv6 = auto/allowipv6 = auto/' "$fail2ban_main_config"
+        run_cmd sed -i 's/^#allowipv6 = auto/allowipv6 = auto/' "$fail2ban_main_config"
         record_change "Updated Fail2Ban allowipv6 setting"
     fi
 
-    systemctl enable fail2ban
-    systemctl restart fail2ban || systemctl start fail2ban
+    run_cmd systemctl enable fail2ban
+    run_cmd systemctl restart fail2ban || run_cmd systemctl start fail2ban
     record_change "Enabled Fail2Ban"
 }
 
 enable_cluster_support_services() {
-    systemctl enable pcsd
-    systemctl restart pcsd || systemctl start pcsd
+    run_cmd systemctl enable pcsd
+    run_cmd systemctl restart pcsd || run_cmd systemctl start pcsd
     record_change "Enabled pcsd"
 
     warn "Corosync/Pacemaker/PCS packages are installed, but the cluster is NOT configured."
@@ -544,6 +612,7 @@ show_summary() {
     echo "============================================================"
     echo " HArmadillium bootstrap completed"
     echo "============================================================"
+    echo "Dry-run   : ${DRY_RUN}"
     echo "Interface : ${NETIF:-unknown}"
     echo "Static IP : ${STATIC_IP:-unknown}"
     echo "Netmask   : ${SUBNET_MASK:-unknown}"
@@ -579,6 +648,7 @@ main() {
     validate_network_inputs
 
     log "Starting HArmadillium bootstrap..."
+    log "DRY_RUN=$DRY_RUN"
     log "Detected interface: $NETIF"
     log "STATIC_IP=$STATIC_IP"
     log "SUBNET_MASK=$SUBNET_MASK"
@@ -599,3 +669,4 @@ main() {
 }
 
 main "$@"
+
