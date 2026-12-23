@@ -1,127 +1,28 @@
 # HArmadillium Apache Configuration
 
-This repository contains the Apache configuration file `000-default.conf`, which is part of a high-availability cluster setup for the `HArmadillium` project. Below is an overview of the configuration and a visual schema for clarity.
+This directory contains the consolidated `000-default.conf.template` virtual host template for the `HArmadillium` high-availability stack.
 
 ---
 
-## Architecture Schema
+## Template Overview
 
-```mermaid
-flowchart TD
-    Internet[Internet Client]
-    subgraph "Apache Server (armadillium01)"
-        direction TB
-        A8080[Apache Listener:8080<br/>HTTP-&gt;HTTPS Redirect]
-        A4433[Apache Listener:4433<br/>SSL + WebSocket Proxy + HTTP/2]
-    end
-    subgraph "WebSocket Backends"
-        direction LR
-        S1[192.168.1.141]
-        S2[192.168.1.142]
-        S3[192.168.1.143]
-        S4[192.168.1.144]
-    end
+`000-default.conf.template` defines:
+- **HTTP redirect (`*:80`)**: Logs to `harmadillium_error.log` / `harmadillium_access.log` and redirects non-HTTPS requests (`301`) to `https://%{HTTP_HOST}:8443%{REQUEST_URI}`
+- **HTTPS + WebSocket proxy (`*:8443`, guarded by `mod_ssl`)**: Configures TLS (`SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1`, `SSLCipherSuite HIGH:!aNULL:!MD5`), forwards WebSocket upgrades via `mod_rewrite` (`ws://{{PRIMARY_UPSTREAM}}/$1`), proxies HTTP traffic to `http://{{PRIMARY_UPSTREAM}}/`, sets `X-Forwarded-Proto`/`X-Forwarded-Port`/`X-Forwarded-For`, and logs to `harmadillium_ssl_error.log` / `harmadillium_ssl_access.log`
 
-    Internet -- HTTP:8080 --> A8080
-    A8080 -- Redirect 301 --> Internet
-    Internet -- HTTPS:4433 --> A4433
-    A4433 -- Proxies WebSocket/HTTP2 --> S1
-    A4433 -- Proxies WebSocket/HTTP2 --> S2
-    A4433 -- Proxies WebSocket/HTTP2 --> S3
-    A4433 -- Proxies WebSocket/HTTP2 --> S4
-```
+### Template Placeholders
 
----
-
-## Overview
-
-The `000-default.conf` file provides the following features:
-- **HTTP to HTTPS Redirection**: Redirects HTTP traffic on port 8080 to HTTPS.
-- **Load Balancing for WebSocket Connections**: Utilizes multiple upstream servers for efficient WebSocket traffic distribution.
-- **SSL Configuration**: Includes SSL certificate and key settings for secure communication.
-- **Timeout and Header Settings**: Optimized for WebSocket support.
-- **HTTP/2 Enhancement**: Enables HTTP/2 for better performance and efficiency.
+| Placeholder | Purpose | Example |
+| :--- | :--- | :--- |
+| `{{NODE_NAME}}` | ServerName for `:80` and `:8443` vhosts | `unbt01` |
+| `{{SSL_CERT}}` | Path to TLS certificate | `/etc/ssl/certs/ssl-cert-snakeoil.pem` |
+| `{{SSL_KEY}}` | Path to TLS private key | `/etc/ssl/private/ssl-cert-snakeoil.key` |
+| `{{PRIMARY_UPSTREAM}}` | Backend host/port for WebSocket and HTTP | `127.0.0.1:8080`
 
 ## Prerequisites
 
-Ensure the following Apache modules are enabled:
-- `mod_ssl`
-- `mod_proxy`
-- `mod_proxy_balancer`
-- `mod_proxy_http`
-- `mod_proxy_wstunnel`
-- `mod_headers`
-- `mod_http2`
-- `mod_lbmethod_byrequests`
+Enable the modules used by the template:
 
-You can enable these modules using the following command:
 ```bash
-sudo a2enmod ssl proxy proxy_balancer proxy_http proxy_wstunnel headers http2 lbmethod_byrequests
+sudo a2enmod ssl rewrite proxy proxy_http headers
 ```
-
-## Configuration Details
-
-### HTTP to HTTPS Redirection
-The configuration redirects HTTP traffic on port 8080 to HTTPS:
-```apache
-<VirtualHost *:8080>
-    ServerName armadillium01
-    Redirect 301 / https://armadillium01:4433/
-</VirtualHost>
-```
-
-### Load Balancing for WebSocket Connections
-Upstream servers for WebSocket traffic are defined as follows:
-```apache
-<Proxy "balancer://websocket">
-    BalancerMember http://192.168.1.141
-    BalancerMember http://192.168.1.142
-    BalancerMember http://192.168.1.143
-    BalancerMember http://192.168.1.144
-</Proxy>
-```
-
-### HTTPS Configuration
-The HTTPS configuration enables SSL and provides WebSocket proxy settings. **All ProxyPassReverse directives have been updated to ensure correct HTTPS reverse proxying.**
-```apache
-<VirtualHost *:4433>
-    ServerName armadillium01
-    DocumentRoot "/var/www/html"
-
-    # SSL Settings
-    SSLEngine on
-    SSLCertificateFile /etc/apache2/ssl/host.cert
-    SSLCertificateKeyFile /etc/apache2/ssl/host.key
-
-    # Enable HTTP/2
-    Protocols h2 http/1.1
-
-    # Proxy settings for WebSocket and HTTP
-    <Location />
-        ProxyPass "balancer://websocket/"
-        ProxyPassReverse "balancer://websocket/"
-        RequestHeader set X-Real-IP %{REMOTE_ADDR}s
-        RequestHeader set Host %{HTTP_HOST}s
-        RequestHeader set X-Forwarded-For %{X-Forwarded-For}s
-        RequestHeader set X-NginX-Proxy true
-        ProxyPreserveHost On
-    </Location>
-
-    # Timeout settings
-    Timeout 86400
-    ProxyTimeout 86400
-</VirtualHost>
-```
-
-### Key Points for Reverse Proxy in HTTPS
-
-- `ProxyPassReverse` should always match the protocol and path used in the `ProxyPass` directive. 
-- Since backend members are using HTTP, but the frontend is HTTPS, Apache will handle the translation automatically as long as the `ProxyPassReverse` points to the correct balancer namespace, as shown above.
-- If you have any absolute redirects from your backend services, ensure those services generate URLs beginning with `https://armadillium01:4433/` (or your actual FQDN and port).
-
-## Notes
-- Replace `armadillium01` with your server's fully qualified domain name (FQDN) or IP address.
-- Ensure [SSL certificates](https://github.com/universalbit-dev/HArmadillium/tree/main/ssl) are correctly placed at `/etc/apache2/ssl/`.
-- If you change backend addresses or add SSL to backend servers, update the `<Proxy>` section accordingly.
-
----
