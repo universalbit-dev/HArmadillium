@@ -24,9 +24,9 @@ This directory contains automation, security orchestration, and observability sc
   - Optionally installs heartbeat as a systemd service
 
 - **`ha_rules.sh`**
-  - Applies UFW hardening for cluster mesh communication
-  - Dynamically maps peer nodes from cluster configuration
-  - Restricts ingress to required management and HA ports
+  - Applies UFW hardening for cluster mesh communication (`2224`, `3121`, `5404:5405`, `9929`) with IPv4 validation, deduplication, and `--dry-run` support
+  - Dynamically maps peer nodes from `--nodes <ip1,ip2[,ip3,ip4]>` and skips redundant self-mesh rules
+  - Restricts ingress to required management, edge, and HA ports
 
 - **`make_certs.sh`**
   - Generates self-signed TLS certificates with SAN entries
@@ -52,7 +52,7 @@ This directory contains automation, security orchestration, and observability sc
     ├── 3. cd HArmadillium/utility
     ├── 4. Run ./dynamic_installer.sh  ---> Select 'y'
     ├── 5. Run ./make_certs.sh
-    ├── 6. Run ./ha_rules.sh           ---> master/local IP parameters
+    ├── 6. Run ./ha_rules.sh           ---> --nodes <NODE_1_IP>,<NODE_2_IP> [--ssh-port 22] [--no-reset] [--dry-run]
     └── 7. Run ./ha_heartbeat.sh       ---> peer health telemetry
 
             │
@@ -63,7 +63,7 @@ This directory contains automation, security orchestration, and observability sc
     ├── 2. Clone repository
     ├── 3. cd HArmadillium/utility
     ├── 4. Run ./dynamic_installer.sh  ---> Select 'n' and provide master IP
-    ├── 5. Run ./ha_rules.sh           ---> master/local IP parameters
+    ├── 5. Run ./ha_rules.sh           ---> --nodes <NODE_1_IP>,<NODE_2_IP> [--ssh-port 22] [--no-reset] [--dry-run]
     └── 6. Run ./ha_heartbeat.sh       ---> local peer visibility
 
 ==========================================================================================
@@ -95,17 +95,18 @@ Generate TLS assets:
 ./make_certs.sh
 ```
 
-Apply firewall policy:
+Preview or apply firewall policy:
 
 ```bash
-./ha_rules.sh <MASTER_IP> <LOCAL_IP> [SSH_USER]
+./ha_rules.sh --nodes "<NODE_1_IP>,<NODE_2_IP>" --ssh-port 22 --dry-run
+./ha_rules.sh --nodes "<NODE_1_IP>,<NODE_2_IP>" --ssh-port 22
 ```
 
 Run heartbeat monitor:
 
 ```bash
 sudo ./ha_heartbeat.sh \
-  --nodes "<NODE_IP_1>,<NODE_IP_2>,<NODE_IP_3>" \
+  --nodes "<NODE_1_IP>,<NODE_2_IP>,<NODE_3_IP>" \
   --check-tcp --tcp-ports "22,2224" \
   --check-pcs --check-corosync \
   --summary-every 10
@@ -124,8 +125,8 @@ When prompted, select `n` and provide the genesis master IP.
 Then apply firewall rules and start heartbeat:
 
 ```bash
-./ha_rules.sh <MASTER_IP> <LOCAL_IP> [SSH_USER]
-sudo ./ha_heartbeat.sh --nodes "<NODE_IP_1>,<NODE_IP_2>,<NODE_IP_3>"
+./ha_rules.sh --nodes "<NODE_1_IP>,<NODE_2_IP>" --ssh-port 22 --no-reset
+sudo ./ha_heartbeat.sh --nodes "<NODE_1_IP>,<NODE_2_IP>,<NODE_3_IP>"
 ```
 
 ---
@@ -135,7 +136,7 @@ sudo ./ha_heartbeat.sh --nodes "<NODE_IP_1>,<NODE_IP_2>,<NODE_IP_3>"
 Minimal:
 
 ```bash
-./ha_heartbeat.sh --nodes "IP1,IP2,IP3"
+./ha_heartbeat.sh --nodes "<NODE_1_IP>,<NODE_2_IP>,<NODE_3_IP>"
 ```
 
 Common options:
@@ -157,7 +158,7 @@ Recommended LAN profile:
 
 ```bash
 sudo ./ha_heartbeat.sh \
-  --nodes "IP1,IP2,IP3" \
+  --nodes "<NODE_1_IP>,<NODE_2_IP>,<NODE_3_IP>" \
   --interval 3 \
   --timeout 2 \
   --fail-threshold 5 \
@@ -170,6 +171,8 @@ sudo ./ha_heartbeat.sh \
 
 ## ✅ Validation Checklist
 
+> **Service ownership:** Disable `systemd` autostart for Pacemaker-managed services (`sudo systemctl disable nginx apache2 haproxy`) so boot does not race with the cluster manager.
+
 ```bash
 sudo pcs status
 sudo pcs status nodes
@@ -177,7 +180,7 @@ sudo systemctl status pcsd --no-pager
 sudo systemctl status nginx --no-pager
 sudo systemctl status apache2 --no-pager
 sudo systemctl status ha-heartbeat.service --no-pager
-sudo ufw status numbered
+sudo ufw status verbose
 ```
 
 ---
