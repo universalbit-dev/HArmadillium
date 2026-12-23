@@ -1,161 +1,112 @@
-[OpenSSL](https://github.com/openssl/openssl) **Repository**
+# HArmadillium SSL Setup
 
-**Install OpenSSL**
-   - OpenSSL is required for generating the self-signed SSL certificates.
-   - Install it using:
-     ```bash
-     sudo apt update
-     sudo apt install openssl -y
-     ```
-**Clones**  (downloads) the GitHub repository HArmadillium from the account universalbit-dev onto your local machine
-```bash
-git clone https://github.com/universalbit-dev/HArmadillium/
-cd ~/HArmadillium/ssl
-```
+Generates self-signed TLS certificates with Subject Alternative Names (`SAN`) for internal testing across `nginx`, `apache2`, and `haproxy` nodes.
 
-### Explanation of Self-Signed Certificate (HTTPS) with OpenSSL for Nginx and Apache2
+## Directory Contents
 
-A self-signed SSL certificate is a certificate that is not signed by a trusted Certificate Authority (CA) but is created and signed by the organization or individual that owns the domain or server. Self-signed certificates are useful for testing purposes or internal use where trust chains aren't necessary.
+* `distinguished.cnf`: OpenSSL configuration template using `DYNAMIC_CN` and `SAN_ENTRIES` environment variables, with `[ v3_req ]` leaf extensions and `[ ca_ext ]` CA extensions.
+* `generate_cert.sh`: Helper script that generates RSA-2048 keys and X.509 certificates for `nginx`, `apache2`, or a combined PEM file for `haproxy`.
 
----
-#### self-signed certificate (HTTPS) with OpenSSL  Nginx
+## Prerequisites
 
-```bash
+* `openssl` installed on the target node:
 
-#!/bin/bash
+  ```bash
+  sudo apt-get update && sudo apt-get install -y openssl
+  ```
+* Clone the repository and enter the `ssl/` directory:
 
-# Set the dynamic CN
-export DYNAMIC_CN=$(hostname)  # Use the hostname command or any logic to set the CN dynamically
+  ```bash
+  git clone https://github.com/universalbit-dev/HArmadillium/
+  cd ~/HArmadillium/ssl
+  ```
+* `sudo` privileges to create directories and write files under `/etc/nginx/ssl`, `/etc/apache2/ssl`, or `/etc/haproxy/certs`.
 
-# Generate the certificate
-sudo openssl req -new -x509 -config distinguished.cnf -keyout /etc/nginx/ssl/host.key -out /etc/nginx/ssl/host.cert -days 365
-echo "Certificate generated with CN: $DYNAMIC_CN"
-```
-
-
-#### self-signed certificate (HTTPS) with OpenSSL  Apache2
+## Usage (`generate_cert.sh`)
 
 ```bash
-
-#!/bin/bash
-
-# Set the dynamic CN
-export DYNAMIC_CN=$(hostname)  # Use the hostname command or any logic to set the CN dynamically
-
-# Generate the certificate
-sudo openssl req -new -x509 -config distinguished.cnf -keyout /etc/apache2/ssl/host.key -out /etc/apache2/ssl/host.cert -days 365
-echo "Certificate generated with CN: $DYNAMIC_CN"
+chmod +x generate_cert.sh
+./generate_cert.sh {nginx|apache2|haproxy}
 ```
 
-Both scripts generate a self-signed SSL certificate dynamically using OpenSSL. The differences lie in the path where the certificate and key are stored, depending on whether you're configuring Nginx or Apache2.
+### Environment Variables
 
-#### **Common Steps in Both Scripts**
-1. **Dynamic Common Name (CN)**
-   - The script dynamically sets the `Common Name (CN)` of the SSL certificate using the `hostname` command. 
-   - The CN is a critical part of the SSL certificate, as it specifies the domain name or server name that the certificate is valid for.
-   - Example: If the server's hostname is `armadillium01`, the CN will be set to `armadillium01`.
+| Variable | Purpose | Default |
+| :--- | :--- | :--- |
+| `CN` | Certificate Common Name (`DYNAMIC_CN`) | `$(hostname -f 2>/dev/null \|\| hostname)` |
+| `SAN_ENTRIES` | OpenSSL `subjectAltName` value | `DNS:${CN},DNS:localhost,IP:127.0.0.1` |
+| `DAYS` | Certificate validity period in days | `365` |
 
-   ```bash
-   export DYNAMIC_CN=$(hostname)  # Dynamically set the CN using the server's hostname
-   ```
+### Output Paths & Permissions
 
-2. **Generate the Certificate**
-   - The `openssl req` command is used to create a new self-signed certificate.
-   - Key options used:
-     - `-new`: Generate a new certificate request.
-     - `-x509`: Output a self-signed certificate instead of a certificate request.
-     - `-config distinguished.cnf`: Use the specified configuration file (`distinguished.cnf`) for certificate details (e.g., country, state, organization, CN).
-     - `-keyout /path/to/host.key`: Specify the output path for the private key.
-     - `-out /path/to/host.cert`: Specify the output path for the self-signed certificate.
-     - `-days 365`: Set the certificate's validity to 365 days.
+| Target | Output File(s) | Ownership & Mode |
+| :--- | :--- | :--- |
+| `nginx` | `/etc/nginx/ssl/host.key`, `/etc/nginx/ssl/host.cert` | `root:root` (`0600` key, `0644` cert) |
+| `apache2` | `/etc/apache2/ssl/host.key`, `/etc/apache2/ssl/host.cert` | `root:root` (`0600` key, `0644` cert) |
+| `haproxy` | `/etc/haproxy/certs/host.pem` (cert + key combined) | `root:haproxy` (`0640`) |
 
-   ```bash
-   openssl req -new -x509 -config distinguished.cnf -keyout /path/to/host.key -out /path/to/host.cert -days 365
-   ```
+### Examples
 
-3. **Output the Result**
-   - The script echoes a message to confirm the certificate generation and displays the dynamic CN.
+Generate a certificate for Nginx (default target):
 
-   ```bash
-   echo "Certificate generated with CN: $DYNAMIC_CN"
-   ```
+```bash
+SAN_ENTRIES="DNS:$(hostname -f),DNS:localhost,IP:127.0.0.1" ./generate_cert.sh nginx
+```
 
----
+Generate a certificate for Apache2:
 
-#### **Differences Between Nginx and Apache2 Scripts**
+```bash
+SAN_ENTRIES="DNS:$(hostname -f),DNS:localhost,IP:127.0.0.1" ./generate_cert.sh apache2
+```
 
-| Aspect                  | Nginx Script                                    | Apache2 Script                                |
-|-------------------------|------------------------------------------------|----------------------------------------------|
-| **Private Key Path**    | `/etc/nginx/ssl/host.key`                       | `/etc/apache2/ssl/host.key`                  |
-| **Certificate Path**    | `/etc/nginx/ssl/host.cert`                      | `/etc/apache2/ssl/host.cert`                 |
-| **Purpose**             | Configures SSL for Nginx web server             | Configures SSL for Apache2 web server        |
+Generate a combined PEM for HAProxy TLS termination (`{{SSL_PEM}}` in `haproxy/haproxy.cfg.template`):
 
----
+```bash
+CN="<cluster-host>" SAN_ENTRIES="DNS:<cluster-host>,IP:<virtual-ip>" ./generate_cert.sh haproxy
+```
 
-### **How to Use These Scripts**
+## Web Server Configuration Examples
 
-1. **Prepare the Environment**
-   - Ensure OpenSSL is installed on your server.
-   - Create the necessary directories for storing the SSL certificate and private key:
-     - Nginx: `/etc/nginx/ssl/`
-     - Apache2: `/etc/apache2/ssl/`
+**Nginx:**
 
-     Example:
-     ```bash
-     mkdir -p /etc/nginx/ssl
-     mkdir -p /etc/apache2/ssl
-     ```
+```nginx
+server {
+    listen 443 ssl;
+    ssl_certificate /etc/nginx/ssl/host.cert;
+    ssl_certificate_key /etc/nginx/ssl/host.key;
+}
+```
 
-2. **Place the `distinguished.cnf` File**
-   - Ensure the `distinguished.cnf` file is available and correctly configured for your organization details and dynamic CN support.
+Restart with `sudo systemctl restart nginx`.
 
-3. **Run the Script**
-   - Make the script executable and run it:
-     ```bash
-     chmod +x generate_cert.sh
-     ./generate_cert.sh
-     ```
+**Apache2:**
 
-4. **Configure the Web Server**
-   - **Nginx Configuration**
-     - Edit the Nginx site configuration file to use the generated certificate and key:
-       ```
-       server {
-           listen 443 ssl;
-           ssl_certificate /etc/nginx/ssl/host.cert;
-           ssl_certificate_key /etc/nginx/ssl/host.key;
-           ...
-       }
-       ```
-     - Restart Nginx:
-       ```bash
-       sudo systemctl restart nginx
-       ```
+```apache
+<VirtualHost *:<https-port>>
+    SSLEngine on
+    SSLCertificateFile /etc/apache2/ssl/host.cert
+    SSLCertificateKeyFile /etc/apache2/ssl/host.key
+</VirtualHost>
+```
 
-   - **Apache2 Configuration**
-     - Edit the Apache2 site configuration file to use the generated certificate and key:
-       ```
-       <VirtualHost *:4433>
-           SSLEngine on
-           SSLCertificateFile /etc/apache2/ssl/host.cert
-           SSLCertificateKeyFile /etc/apache2/ssl/host.key
-           ...
-       </VirtualHost>
-       ```
-     - Restart Apache2:
-       ```bash
-       sudo systemctl restart apache2
-       ```
+Restart with `sudo systemctl restart apache2`.
 
-5. **Test the Configuration**
-   - Access your server via HTTPS to verify that the SSL certificate is working. For example:
-     ```
-     https://your-server-domain-or-ip
-     ```
+## Verification
 
----
+Inspect the generated certificate's subject, validity dates, and SAN entries:
 
-### **Key Considerations**
-- **Browser Warnings**: Since this is a self-signed certificate, browsers will show a warning indicating the certificate is not trusted. This is expected behavior for self-signed certificates.
-- **Use Cases**: Self-signed certificates are ideal for internal or testing environments but should not be used for public-facing websites.
-- **Expiration**: The certificate is valid for 365 days. Ensure to regenerate it before expiration to avoid service interruptions.
+```bash
+sudo openssl x509 -in /etc/nginx/ssl/host.cert -noout -subject -dates -ext subjectAltName
+```
+
+For HAProxy:
+
+```bash
+sudo openssl x509 -in /etc/haproxy/certs/host.pem -noout -subject -dates -ext subjectAltName
+```
+
+## Notes
+
+* Self-signed certificates are intended for internal or lab environments and will trigger browser warnings unless clients trust the certificate or a local CA.
+* To avoid `ssl verify none` in HAProxy backend checks, sign node certificates with a local CA and configure `ca-file` with `verify required`.
+* Regenerate certificates before the `DAYS` window expires (default `365`).

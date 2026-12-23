@@ -1,9 +1,7 @@
-# default section for variable definitions
+# OpenSSL configuration template for HArmadillium certificates
 
 DN                 = ca_dn
 DISTINGUISHED_NAME = ${ENV::DN}
-
-# certificate request configuration
 
 [ req ]
 default_bits       = 2048
@@ -12,27 +10,24 @@ encrypt_key        = no
 prompt             = no
 string_mask        = utf8only
 distinguished_name = ${DISTINGUISHED_NAME}
+req_extensions     = v3_req
 
 [ ca_dn ]
-C                      = IT
-ST                     = Rome 
-L                      = Rome
-O                      = UniversalBit
-OU                     = universalbit
-CN                     = ${ENV::DYNAMIC_CN}
+C                  = IT
+ST                 = Rome
+L                  = Rome
+O                  = UniversalBit
+OU                 = universalbit
+CN                 = ${ENV::DYNAMIC_CN}
 
-# certificate authority configuration
+[ v3_req ]
+basicConstraints   = CA:FALSE
+keyUsage           = critical, digitalSignature, keyEncipherment
+extendedKeyUsage   = serverAuth
+subjectAltName     = ${ENV::SAN_ENTRIES}
+
 [ ca_ext ]
-authorityKeyIdentifier = keyid, issuer
+authorityKeyIdentifier = keyid,issuer
 subjectKeyIdentifier   = hash
-basicConstraints       = critical, CA:TRUE, pathlen:1
-keyUsage               = critical, keyCertSign, cRLSign
-
-# another distinguished name
-[ other_dn ]
-C                      = SE
-ST                     = Stockholm 
-L                      = Stockholm
-O                      = Organization
-OU                     = Unit
-CN                     = Name 2
+basicConstraints       = critical,CA:TRUE,pathlen:0
+keyUsage               = critical,keyCertSign,cRLSign
