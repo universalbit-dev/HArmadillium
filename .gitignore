@@ -14,3 +14,4 @@ package-lock.json
 *.token
 *.tmp
 *.log
+utility/app/
